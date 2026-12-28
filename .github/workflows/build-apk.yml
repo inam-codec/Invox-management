@@ -64,6 +64,55 @@ jobs:
             npm install --legacy-peer-deps
           fi
 
+      - name: Detect optional Firebase Android config
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          node -e '
+          const fs = require("fs");
+          let raw = null;
+          let source = null;
+          if (fs.existsSync("android/app/google-services.json") && fs.statSync("android/app/google-services.json").size > 0) {
+            raw = fs.readFileSync("android/app/google-services.json", "utf8");
+            source = "android/app/google-services.json";
+          } else if (fs.existsSync("google-services.json") && fs.statSync("google-services.json").size > 0) {
+            raw = fs.readFileSync("google-services.json", "utf8");
+            source = "google-services.json";
+          } else if ((process.env.GOOGLE_SERVICES_JSON || "").trim().length > 0) {
+            raw = process.env.GOOGLE_SERVICES_JSON;
+            source = "GitHub Secret GOOGLE_SERVICES_JSON";
+          }
+
+          let enableGoogle = false;
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw.replace(/^\uFEFF/, "").trim());
+              const clients = Array.isArray(parsed.client) ? parsed.client : [];
+              const matching = clients.find(
+                (c) => c && c.client_info && c.client_info.android_client_info &&
+                  c.client_info.android_client_info.package_name === "com.xotific.billing"
+              );
+              const oauthClients = matching && Array.isArray(matching.oauth_client) ? matching.oauth_client : [];
+              const hasWebClient = oauthClients.some((o) => o && o.client_type === 3);
+              if (matching && hasWebClient) {
+                enableGoogle = true;
+                console.log("Found valid google-services.json from " + source + " -> enabling native Google Sign-In.");
+              } else {
+                console.log("::warning::google-services.json from " + source + " is missing package com.xotific.billing or Web OAuth client (client_type: 3). Building standalone on-device APK instead.");
+              }
+            } catch (err) {
+              console.log("::warning::Could not parse google-services.json (" + err.message + "). Building standalone on-device APK instead.");
+            }
+          } else {
+            console.log("No google-services.json found -> building standalone full-screen Android APK automatically (no Firebase setup needed).");
+          }
+
+          fs.appendFileSync(process.env.GITHUB_ENV, "VITE_NATIVE_GOOGLE_AUTH=" + (enableGoogle ? "true" : "false") + "\n");
+          if (process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "enable_google=" + (enableGoogle ? "true" : "false") + "\n");
+          }
+          '
+
       - name: Build web app
         run: npm run build
 
@@ -73,160 +122,46 @@ jobs:
             npx cap add android
           fi
 
-      - name: Setup debug keystore and print SHA-1
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          mkdir -p "$HOME/.android"
-          KEYSTORE_PATH="$HOME/.android/debug.keystore"
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
-            KEYSTORE_SOURCE="GitHub Secret DEBUG_KEYSTORE_BASE64 (permanent across builds)"
-          elif [ ! -f "$KEYSTORE_PATH" ]; then
-            keytool -genkey -v \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-            KEYSTORE_SOURCE="Auto-generated runner debug keystore (changes on each new runner)"
-          else
-            KEYSTORE_SOURCE="Existing ~/.android/debug.keystore"
-          fi
-          KEYTOOL_OUT=$(keytool -list -v \
-            -keystore "$KEYSTORE_PATH" \
-            -alias androiddebugkey \
-            -storepass android \
-            -keypass android)
-          SHA1=$(printf '%s\n' "$KEYTOOL_OUT" | awk '/SHA1:/{print $2; exit}')
-          if [ -z "$SHA1" ]; then
-            echo "ERROR: Could not read SHA-1 fingerprint from $KEYSTORE_PATH"
-            exit 1
-          fi
-          echo "Keystore source: $KEYSTORE_SOURCE"
-          echo "Debug APK SHA-1: $SHA1"
-          echo "DEBUG_SHA1=$SHA1" >> "$GITHUB_ENV"
-          {
-            echo "### Android Debug Signing SHA-1"
-            echo ""
-            echo "Add this SHA-1 to Firebase Console → Project Settings → Your Android app (\`com.xotific.billing\`):"
-            echo ""
-            echo "\`$SHA1\`"
-            echo ""
-            echo "Keystore source: $KEYSTORE_SOURCE"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Configure native Firebase Google Sign-In
+      - name: Configure Android project mode
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           node -e '
           const fs = require("fs");
           const path = require("path");
+          const enableGoogle = process.env.VITE_NATIVE_GOOGLE_AUTH === "true";
 
-          // 1. Enable rgcfaIncludeGoogle = true in android/variables.gradle
+          // Configure rgcfaIncludeGoogle in android/variables.gradle
           const varsPath = "android/variables.gradle";
           if (fs.existsSync(varsPath)) {
             let vars = fs.readFileSync(varsPath, "utf8");
+            const val = enableGoogle ? "true" : "false";
             if (/rgcfaIncludeGoogle\s*=/.test(vars)) {
-              vars = vars.replace(/rgcfaIncludeGoogle\s*=\s*(true|false)/, "rgcfaIncludeGoogle = true");
+              vars = vars.replace(/rgcfaIncludeGoogle\s*=\s*(true|false)/, "rgcfaIncludeGoogle = " + val);
             } else if (/ext\s*\{/.test(vars)) {
-              vars = vars.replace(/ext\s*\{/, "ext {\n    rgcfaIncludeGoogle = true");
+              vars = vars.replace(/ext\s*\{/, "ext {\n    rgcfaIncludeGoogle = " + val);
             } else {
-              vars += "\next {\n    rgcfaIncludeGoogle = true\n}\n";
+              vars += "\next {\n    rgcfaIncludeGoogle = " + val + "\n}\n";
             }
             fs.writeFileSync(varsPath, vars, "utf8");
-            console.log("Enabled rgcfaIncludeGoogle = true in " + varsPath);
-          } else {
-            const rootGradlePath = "android/build.gradle";
-            if (fs.existsSync(rootGradlePath)) {
-              let rootGradle = fs.readFileSync(rootGradlePath, "utf8");
-              if (!/rgcfaIncludeGoogle\s*=/.test(rootGradle)) {
-                rootGradle += "\next {\n    rgcfaIncludeGoogle = true\n}\n";
-                fs.writeFileSync(rootGradlePath, rootGradle, "utf8");
-                console.log("Enabled rgcfaIncludeGoogle = true in " + rootGradlePath);
-              }
-            } else {
-              throw new Error("Could not find android/variables.gradle or android/build.gradle");
-            }
           }
 
-          // 2. Ensure google-services.json is placed at android/app/google-services.json
           const targetPath = "android/app/google-services.json";
-          const rootJsonPath = "google-services.json";
-          const secretJson = (process.env.GOOGLE_SERVICES_JSON || "").replace(/^\uFEFF/, "").trim();
-
-          let source = null;
-          if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
-            source = targetPath;
-          } else if (fs.existsSync(rootJsonPath) && fs.statSync(rootJsonPath).size > 0) {
-            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            fs.copyFileSync(rootJsonPath, targetPath);
-            source = rootJsonPath;
-          } else if (secretJson.length > 0) {
-            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            fs.writeFileSync(targetPath, secretJson, "utf8");
-            source = "GitHub Secret GOOGLE_SERVICES_JSON";
-          }
-
-          if (!source) {
-            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-            const sha1 = process.env.DEBUG_SHA1 || "(see step above)";
-            if (summaryPath) {
-              fs.appendFileSync(summaryPath, [
-                "",
-                "### Action Needed: Missing `google-services.json`",
-                "",
-                "Native Android Google Sign-In requires the real `google-services.json` from Firebase Console:",
-                "1. Open **Firebase Console → project `atomic-voyage-t4mm2` → Project Settings → Add app → Android**.",
-                "2. Package name: `com.xotific.billing` and SHA-1: `" + sha1 + "`.",
-                "3. Download `google-services.json` and commit it to the repo root (or save its contents as GitHub Secret `GOOGLE_SERVICES_JSON`).",
-                "4. Re-run this workflow.",
-                "",
-              ].join("\n"));
+          if (enableGoogle) {
+            if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size === 0) {
+              fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+              if (fs.existsSync("google-services.json") && fs.statSync("google-services.json").size > 0) {
+                fs.copyFileSync("google-services.json", targetPath);
+              } else {
+                fs.writeFileSync(targetPath, (process.env.GOOGLE_SERVICES_JSON || "").replace(/^\uFEFF/, "").trim(), "utf8");
+              }
             }
-            console.error("");
-            console.error("ERROR: Missing real google-services.json for native Android Google Sign-In.");
-            console.error("Complete these 3 quick steps, then re-run this workflow:");
-            console.error("  1. Open Firebase Console -> project atomic-voyage-t4mm2 -> Project Settings -> Add app -> Android.");
-            console.error("  2. Use package name: com.xotific.billing and paste SHA-1: " + sha1);
-            console.error("  3. Download google-services.json and either commit it as google-services.json in the repo root");
-            console.error("     OR paste its contents into GitHub Secret GOOGLE_SERVICES_JSON.");
-            console.error("");
-            process.exit(1);
-          }
-
-          console.log("Loaded google-services.json from: " + source);
-
-          // 3. Validate JSON structure without printing sensitive contents
-          let parsed;
-          try {
-            const raw = fs.readFileSync(targetPath, "utf8").replace(/^\uFEFF/, "");
-            parsed = JSON.parse(raw);
-          } catch (err) {
-            throw new Error("google-services.json is not valid JSON: " + err.message);
-          }
-
-          const clients = Array.isArray(parsed.client) ? parsed.client : [];
-          const matchingClient = clients.find(
-            (c) => c && c.client_info && c.client_info.android_client_info &&
-              c.client_info.android_client_info.package_name === "com.xotific.billing"
-          );
-          if (!matchingClient) {
-            throw new Error("google-services.json does not contain an Android app with package name com.xotific.billing.");
-          }
-          const oauthClients = Array.isArray(matchingClient.oauth_client) ? matchingClient.oauth_client : [];
-          const hasWebClient = oauthClients.some((o) => o && o.client_type === 3);
-          const hasAndroidClient = oauthClients.some((o) => o && o.client_type === 1);
-          console.log("Verified package com.xotific.billing | Web OAuth client: " + (hasWebClient ? "yes" : "NO") + " | Android SHA-1 OAuth client: " + (hasAndroidClient ? "yes" : "NO"));
-          if (!hasWebClient) {
-            throw new Error("google-services.json is missing a Web OAuth client (client_type: 3). Enable Google Sign-In in Firebase Console -> Authentication -> Sign-in method, then re-download google-services.json.");
-          }
-          if (!hasAndroidClient) {
-            console.log("::warning::google-services.json has no Android OAuth client (client_type: 1). Add your debug SHA-1 in Firebase Console and re-download google-services.json for Google Sign-In to succeed on device.");
+            console.log("Mode: Full-screen native Android app WITH native Google Sign-In.");
+          } else {
+            if (fs.existsSync(targetPath)) {
+              fs.unlinkSync(targetPath);
+            }
+            console.log("Mode: Full-screen native Android app (standalone on-device storage, zero Firebase setup required).");
           }
           '
 
