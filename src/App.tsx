@@ -1,10 +1,6 @@
-import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import {
   getRedirectResult,
-  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -87,30 +83,6 @@ import { StockSummaryView } from './components/StockSummaryView';
 import { Toast } from './components/Toast';
 
 const activeFirmStorageKey = (uid: string) => `xotific_active_firm_${uid}`;
-const NATIVE_GOOGLE_AUTH = import.meta.env.VITE_NATIVE_GOOGLE_AUTH === 'true';
-const IS_LOCAL_DEVICE_APP = Capacitor.isNativePlatform() && !NATIVE_GOOGLE_AUTH;
-const LOCAL_DEVICE_UID = 'local-device';
-const LOCAL_DEVICE_USER = {
-  uid: LOCAL_DEVICE_UID,
-  displayName: 'On this device',
-  email: 'Saved locally • Back up anytime',
-  photoURL: null,
-} as unknown as User;
-
-function snapshotFromBackup(payload: BackupPayload, fallback: BillingSnapshot): BillingSnapshot {
-  return {
-    profile: payload.profile || fallback.profile,
-    settings: payload.settings ? { ...DEFAULT_SETTINGS, ...payload.settings } : fallback.settings,
-    bank: payload.bank ? { ...EMPTY_BANK, ...payload.bank } : fallback.bank,
-    payments: Array.isArray(payload.payments) ? payload.payments : fallback.payments,
-    pnl: payload.pnl && typeof payload.pnl === 'object' ? payload.pnl : fallback.pnl,
-    customers: Array.isArray(payload.customers) ? payload.customers : fallback.customers,
-    suppliers: Array.isArray(payload.suppliers) ? payload.suppliers : fallback.suppliers,
-    items: Array.isArray(payload.items) ? payload.items : fallback.items,
-    sales: Array.isArray(payload.sales) ? payload.sales : fallback.sales,
-    purchases: Array.isArray(payload.purchases) ? payload.purchases : fallback.purchases,
-  };
-}
 
 function readStoredFirmId(uid: string): string {
   try {
@@ -203,10 +175,6 @@ function BillingApp() {
 
   const handleManualSync = useCallback(async (silent = false) => {
     if (!user || syncing) return;
-    if (IS_LOCAL_DEVICE_APP) {
-      if (!silent) showToast('Saved safely on this device');
-      return;
-    }
     setSyncing(true);
     try {
       const [, loadedFirms] = await Promise.all([
@@ -234,41 +202,6 @@ function BillingApp() {
   }, [user, handleManualSync]);
 
   useEffect(() => {
-    if (IS_LOCAL_DEVICE_APP) {
-      const cachedFirms = readCachedFirms(LOCAL_DEVICE_UID) || [];
-      const storedId = readStoredFirmId(LOCAL_DEVICE_UID);
-      const initialFirmId =
-        storedId && (storedId === DEFAULT_FIRM_ID || cachedFirms.some((f) => f.id === storedId))
-          ? storedId
-          : cachedFirms[0]?.id || DEFAULT_FIRM_ID;
-      const cachedSnap = readCachedSnapshot(LOCAL_DEVICE_UID, initialFirmId) || EMPTY_SNAPSHOT;
-      const resolvedFirms =
-        cachedFirms.length > 0
-          ? cachedFirms
-          : cachedSnap.profile.name
-            ? [
-                {
-                  id: initialFirmId,
-                  name: cachedSnap.profile.name,
-                  phone: cachedSnap.profile.phone,
-                  gstin: cachedSnap.profile.gstin,
-                  logo: cachedSnap.profile.logo,
-                },
-              ]
-            : [];
-
-      setUser(LOCAL_DEVICE_USER);
-      setFirms(resolvedFirms);
-      setActiveFirmId(initialFirmId);
-      setData(cachedSnap);
-      applyTheme(cachedSnap.settings.dark);
-      cacheReadyRef.current = true;
-      setLoadingData(false);
-      setAuthReady(true);
-      setScreen(cachedSnap.profile.name ? 'home' : 'profileForm');
-      return;
-    }
-
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       setAuthReady(true);
@@ -366,7 +299,6 @@ function BillingApp() {
   }, [showToast]);
 
   useEffect(() => {
-    if (IS_LOCAL_DEVICE_APP) return;
     void getRedirectResult(auth).catch((err) => {
       const code = (err as { code?: string })?.code;
       if (!code || code === 'auth/popup-closed-by-user') return;
@@ -382,37 +314,6 @@ function BillingApp() {
 
   const handleSignIn = async () => {
     setAuthError('');
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const result = await FirebaseAuthentication.signInWithGoogle({
-          skipNativeAuth: true,
-        });
-        const idToken = result.credential?.idToken;
-        if (!idToken) {
-          setAuthError('Google sign-in did not return an ID token. Please try again.');
-          return;
-        }
-        const credential = GoogleAuthProvider.credential(idToken);
-        await signInWithCredential(auth, credential);
-      } catch (err) {
-        const errorObj = err as { code?: string; message?: string };
-        const code = errorObj?.code || '';
-        const message = errorObj?.message || '';
-        if (code === 'SIGN_IN_CANCELED' || /cancel/i.test(message) && !/reauth|sha/i.test(message)) {
-          return;
-        }
-        if (/reauth failed|\[16\]|\[28444\]/i.test(message)) {
-          setAuthError(
-            'Google Sign-In is not linked to this APK signature yet. Add this build’s SHA-1 fingerprint to Firebase Console and rebuild with the updated google-services.json.',
-          );
-          return;
-        }
-        setAuthError(
-          `Google sign-in could not be completed${code ? ` (${code})` : ''}${message ? `: ${message}` : '.'}`,
-        );
-      }
-      return;
-    }
     const isTopLevelAndroid =
       typeof window !== 'undefined' &&
       window.self === window.top &&
@@ -439,15 +340,8 @@ function BillingApp() {
   };
 
   const handleSignOut = async () => {
-    if (IS_LOCAL_DEVICE_APP) {
-      showToast('This app saves directly on your phone. Use Backup to export a copy.');
-      return;
-    }
     if (user) clearUserCache(user.uid);
     cacheReadyRef.current = false;
-    if (Capacitor.isNativePlatform()) {
-      await FirebaseAuthentication.signOut().catch(() => undefined);
-    }
     await signOut(auth);
     setScreen('home');
     setHomeTab('tx');
@@ -595,9 +489,7 @@ function BillingApp() {
           danger: true,
           onClick: async () => {
             if (!user) return;
-            if (!IS_LOCAL_DEVICE_APP) {
-              await deleteSale(user.uid, sale.id, activeFirmId);
-            }
+            await deleteSale(user.uid, sale.id, activeFirmId);
             setData((d) => ({ ...d, sales: d.sales.filter((x) => x.id !== sale.id) }));
             setSheet(null);
             showToast('Sale deleted');
@@ -609,15 +501,7 @@ function BillingApp() {
 
   const handleSaveProfile = async (profile: BusinessProfile) => {
     if (!user) return;
-    const summary: FirmSummary = IS_LOCAL_DEVICE_APP
-      ? {
-          id: activeFirmId,
-          name: profile.name,
-          phone: profile.phone,
-          gstin: profile.gstin,
-          logo: profile.logo,
-        }
-      : await saveProfile(user.uid, profile, activeFirmId);
+    const summary = await saveProfile(user.uid, profile, activeFirmId);
     setData((d) => ({ ...d, profile }));
     setFirms((prev) => {
       const idx = prev.findIndex((f) => f.id === summary.id);
@@ -629,20 +513,6 @@ function BillingApp() {
 
   const handleSwitchFirm = async (firmId: string) => {
     if (!user) return;
-    if (IS_LOCAL_DEVICE_APP) {
-      const localSnap = readCachedSnapshot(user.uid, firmId) || EMPTY_SNAPSHOT;
-      setActiveFirmId(firmId);
-      writeStoredFirmId(user.uid, firmId);
-      setData(localSnap);
-      applyTheme(localSnap.settings.dark);
-      setActiveBill(null);
-      setPreviewSale(null);
-      setEditingCustomer(null);
-      setHomeTab('tx');
-      goScreen(localSnap.profile.name ? 'home' : 'profileForm');
-      showToast(`Switched to ${localSnap.profile.name || 'firm'}`);
-      return;
-    }
     const cachedSnap = readCachedSnapshot(user.uid, firmId);
     if (cachedSnap) {
       setActiveFirmId(firmId);
@@ -686,15 +556,7 @@ function BillingApp() {
 
   const handleCreateFirm = async (profile: BusinessProfile) => {
     if (!user) return;
-    const summary: FirmSummary = IS_LOCAL_DEVICE_APP
-      ? {
-          id: safeId('f'),
-          name: profile.name,
-          phone: profile.phone,
-          gstin: profile.gstin,
-          logo: profile.logo,
-        }
-      : await createNewFirm(user.uid, profile);
+    const summary = await createNewFirm(user.uid, profile);
     setFirms((prev) => [...prev, summary]);
     setActiveFirmId(summary.id);
     writeStoredFirmId(user.uid, summary.id);
@@ -724,9 +586,7 @@ function BillingApp() {
   const handleDeleteFirm = async (firmId: string) => {
     if (!user || firmId === DEFAULT_FIRM_ID) return;
     try {
-      if (!IS_LOCAL_DEVICE_APP) {
-        await deleteFirm(user.uid, firmId);
-      }
+      await deleteFirm(user.uid, firmId);
       removeCachedFirmSnapshot(user.uid, firmId);
       const remaining = firms.filter((f) => f.id !== firmId);
       setFirms(remaining);
@@ -735,12 +595,12 @@ function BillingApp() {
         const fallbackId = remaining[0]?.id || DEFAULT_FIRM_ID;
         setActiveFirmId(fallbackId);
         writeStoredFirmId(user.uid, fallbackId);
-        const fallbackCached = readCachedSnapshot(user.uid, fallbackId) || EMPTY_SNAPSHOT;
-        setData(fallbackCached);
-        applyTheme(fallbackCached.settings.dark);
-        if (!IS_LOCAL_DEVICE_APP) {
-          await refreshData(user.uid, fallbackId);
+        const fallbackCached = readCachedSnapshot(user.uid, fallbackId);
+        if (fallbackCached) {
+          setData(fallbackCached);
+          applyTheme(fallbackCached.settings.dark);
         }
+        await refreshData(user.uid, fallbackId);
         setHomeTab('tx');
         goScreen('home');
       }
@@ -752,34 +612,26 @@ function BillingApp() {
   const handleSaveSettings = async (settings: AppSettings) => {
     if (!user) return;
     applyTheme(settings.dark);
-    if (!IS_LOCAL_DEVICE_APP) {
-      await saveSettings(user.uid, settings, activeFirmId);
-    }
+    await saveSettings(user.uid, settings, activeFirmId);
     setData((d) => ({ ...d, settings }));
   };
 
   const handleSaveBank = async (bank: BankDetails) => {
     if (!user) return;
-    if (!IS_LOCAL_DEVICE_APP) {
-      await saveBank(user.uid, bank, activeFirmId);
-    }
+    await saveBank(user.uid, bank, activeFirmId);
     setData((d) => ({ ...d, bank }));
   };
 
   const handleSavePnl = async (periodKey: string, val: PnlAmounts) => {
     if (!user) return;
-    if (!IS_LOCAL_DEVICE_APP) {
-      await savePnlPeriod(user.uid, periodKey, val, activeFirmId);
-    }
+    await savePnlPeriod(user.uid, periodKey, val, activeFirmId);
     setData((d) => ({ ...d, pnl: { ...d.pnl, [periodKey]: val } }));
   };
 
   const handleAddPaymentType = async (name: string) => {
     if (!user) return;
     const next = [...new Set([...data.payments, name])];
-    if (!IS_LOCAL_DEVICE_APP) {
-      await savePayments(user.uid, next, activeFirmId);
-    }
+    await savePayments(user.uid, next, activeFirmId);
     setData((d) => ({ ...d, payments: next }));
   };
 
@@ -806,9 +658,7 @@ function BillingApp() {
       cat: existing?.cat || '',
       off: existing?.off || false,
     };
-    const savedItem = IS_LOCAL_DEVICE_APP
-      ? merged
-      : await saveItem(user.uid, merged, activeFirmId);
+    const savedItem = await saveItem(user.uid, merged, activeFirmId);
     setData((d) => {
       const idx = d.items.findIndex((p) => p.id === savedItem.id);
       const next = idx < 0 ? [...d.items, savedItem] : d.items.map((p, i) => (i === idx ? savedItem : p));
@@ -820,9 +670,7 @@ function BillingApp() {
     if (!user) return;
     if (billMode === 'sale') {
       const exists = data.sales.some((s) => s.id === bill.id);
-      const savedBill = IS_LOCAL_DEVICE_APP
-        ? bill
-        : await saveSale(user.uid, bill, exists, activeFirmId);
+      const savedBill = await saveSale(user.uid, bill, exists, activeFirmId);
       setData((d) => {
         const idx = d.sales.findIndex((s) => s.id === savedBill.id);
         const nextSales =
@@ -834,18 +682,19 @@ function BillingApp() {
         (c) => c.name.toLowerCase() === bill.cust.toLowerCase(),
       );
       if (!existingCust || (bill.cph && existingCust.phone !== bill.cph)) {
-        const nextCust: Customer = {
-          id: existingCust?.id || safeId('c'),
-          name: bill.cust,
-          phone: bill.cph || existingCust?.phone || '',
-          gstin: existingCust?.gstin || '',
-          addr: existingCust?.addr || '',
-          ship: existingCust?.ship || '',
-          email: existingCust?.email || '',
-        };
-        const updatedCust = IS_LOCAL_DEVICE_APP
-          ? nextCust
-          : await saveCustomer(user.uid, nextCust, activeFirmId);
+        const updatedCust = await saveCustomer(
+          user.uid,
+          {
+            id: existingCust?.id || safeId('c'),
+            name: bill.cust,
+            phone: bill.cph || existingCust?.phone || '',
+            gstin: existingCust?.gstin || '',
+            addr: existingCust?.addr || '',
+            ship: existingCust?.ship || '',
+            email: existingCust?.email || '',
+          },
+          activeFirmId,
+        );
         setData((d) => {
           const idx = d.customers.findIndex((c) => c.id === updatedCust.id);
           const next =
@@ -865,9 +714,7 @@ function BillingApp() {
       }
     } else {
       const exists = data.purchases.some((p) => p.id === bill.id);
-      const savedBill = IS_LOCAL_DEVICE_APP
-        ? bill
-        : await savePurchase(user.uid, bill, exists, activeFirmId);
+      const savedBill = await savePurchase(user.uid, bill, exists, activeFirmId);
       setData((d) => {
         const idx = d.purchases.findIndex((p) => p.id === savedBill.id);
         const nextPurchases =
@@ -880,20 +727,21 @@ function BillingApp() {
         (v) => v.name.toLowerCase() === bill.cust.toLowerCase(),
       );
       if (!existingSup || (bill.gstin && existingSup.gstin !== bill.gstin)) {
-        const nextSup: Supplier = {
-          id: existingSup?.id || safeId('v'),
-          name: bill.cust,
-          gstin: bill.gstin || existingSup?.gstin || '',
-          phone: bill.cph || existingSup?.phone || '',
-          ob: existingSup?.ob || '',
-          asof: existingSup?.asof || todayIso(),
-          dir: existingSup?.dir || 'pay',
-          addr: existingSup?.addr || '',
-          email: existingSup?.email || '',
-        };
-        const updatedSup = IS_LOCAL_DEVICE_APP
-          ? nextSup
-          : await saveSupplier(user.uid, nextSup, activeFirmId);
+        const updatedSup = await saveSupplier(
+          user.uid,
+          {
+            id: existingSup?.id || safeId('v'),
+            name: bill.cust,
+            gstin: bill.gstin || existingSup?.gstin || '',
+            phone: bill.cph || existingSup?.phone || '',
+            ob: existingSup?.ob || '',
+            asof: existingSup?.asof || todayIso(),
+            dir: existingSup?.dir || 'pay',
+            addr: existingSup?.addr || '',
+            email: existingSup?.email || '',
+          },
+          activeFirmId,
+        );
         setData((d) => {
           const idx = d.suppliers.findIndex((v) => v.id === updatedSup.id);
           const next =
@@ -915,9 +763,7 @@ function BillingApp() {
 
   const handleSaveCustomer = async (c: Customer, addMore: boolean) => {
     if (!user) return;
-    const saved = IS_LOCAL_DEVICE_APP
-      ? c
-      : await saveCustomer(user.uid, c, activeFirmId);
+    const saved = await saveCustomer(user.uid, c, activeFirmId);
     setData((d) => {
       const idx = d.customers.findIndex((x) => x.id === saved.id);
       const next =
@@ -943,9 +789,7 @@ function BillingApp() {
 
   const handleSaveSupplier = async (s: Supplier) => {
     if (!user) return;
-    const saved = IS_LOCAL_DEVICE_APP
-      ? s
-      : await saveSupplier(user.uid, s, activeFirmId);
+    const saved = await saveSupplier(user.uid, s, activeFirmId);
     setData((d) => ({ ...d, suppliers: [...d.suppliers, saved] }));
     showToast('Party saved');
     if (supplierReturnTo === 'bill' && activeBill) {
@@ -989,16 +833,8 @@ function BillingApp() {
     }
     setLoadingData(true);
     try {
-      let snap: BillingSnapshot;
-      if (IS_LOCAL_DEVICE_APP) {
-        snap = snapshotFromBackup(parsed, data);
-        setData(snap);
-        applyTheme(snap.settings.dark);
-        writeCachedSnapshot(user.uid, activeFirmId, snap);
-      } else {
-        await restoreBackupToCloud(user.uid, parsed, data, showToast, activeFirmId);
-        snap = await refreshData(user.uid, activeFirmId);
-      }
+      await restoreBackupToCloud(user.uid, parsed, data, showToast, activeFirmId);
+      const snap = await refreshData(user.uid, activeFirmId);
       setFirms((prev) =>
         prev.map((f) =>
           f.id === activeFirmId
@@ -1026,17 +862,8 @@ function BillingApp() {
     onProgress: (msg: string) => void,
   ) => {
     if (!user) return;
-    let snap: BillingSnapshot;
-    if (IS_LOCAL_DEVICE_APP) {
-      onProgress('Restoring data on this device…');
-      snap = snapshotFromBackup(payload, data);
-      setData(snap);
-      applyTheme(snap.settings.dark);
-      writeCachedSnapshot(user.uid, activeFirmId, snap);
-    } else {
-      await restoreBackupToCloud(user.uid, payload, data, onProgress, activeFirmId);
-      snap = await refreshData(user.uid, activeFirmId);
-    }
+    await restoreBackupToCloud(user.uid, payload, data, onProgress, activeFirmId);
+    const snap = await refreshData(user.uid, activeFirmId);
     setFirms((prev) =>
       prev.map((f) =>
         f.id === activeFirmId
@@ -1292,9 +1119,7 @@ function BillingApp() {
           onAddPurchase={() => openPurchaseEditor()}
           onEditPurchase={(b) => openPurchaseEditor(b)}
           onDeletePurchase={async (id) => {
-            if (!IS_LOCAL_DEVICE_APP) {
-              await deletePurchase(user.uid, id, activeFirmId);
-            }
+            await deletePurchase(user.uid, id, activeFirmId);
             setData((d) => ({ ...d, purchases: d.purchases.filter((p) => p.id !== id) }));
             showToast('Purchase deleted');
           }}
@@ -1351,9 +1176,7 @@ function BillingApp() {
           sales={data.sales}
           purchases={data.purchases}
           onSaveItem={async (item) => {
-            const saved = IS_LOCAL_DEVICE_APP
-              ? item
-              : await saveItem(user.uid, item, activeFirmId);
+            const saved = await saveItem(user.uid, item, activeFirmId);
             setData((d) => ({
               ...d,
               items: d.items.map((p) => (p.id === saved.id ? saved : p)),
