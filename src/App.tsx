@@ -1,7 +1,10 @@
 import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import {
   getRedirectResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -316,9 +319,34 @@ function BillingApp() {
   const handleSignIn = async () => {
     setAuthError('');
     if (Capacitor.isNativePlatform()) {
-      setAuthError(
-        'Google blocks browser pop-up sign-in inside this Android WebView APK. Open the web app in Chrome and tap Install (or download the updated Chrome Custom Tab APK) to sign in with Google.',
-      );
+      try {
+        const result = await FirebaseAuthentication.signInWithGoogle({
+          skipNativeAuth: true,
+        });
+        const idToken = result.credential?.idToken;
+        if (!idToken) {
+          setAuthError('Google sign-in did not return an ID token. Please try again.');
+          return;
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+      } catch (err) {
+        const errorObj = err as { code?: string; message?: string };
+        const code = errorObj?.code || '';
+        const message = errorObj?.message || '';
+        if (code === 'SIGN_IN_CANCELED' || /cancel/i.test(message) && !/reauth|sha/i.test(message)) {
+          return;
+        }
+        if (/reauth failed|\[16\]|\[28444\]/i.test(message)) {
+          setAuthError(
+            'Google Sign-In is not linked to this APK signature yet. Add this build’s SHA-1 fingerprint to Firebase Console and rebuild with the updated google-services.json.',
+          );
+          return;
+        }
+        setAuthError(
+          `Google sign-in could not be completed${code ? ` (${code})` : ''}${message ? `: ${message}` : '.'}`,
+        );
+      }
       return;
     }
     const isTopLevelAndroid =
@@ -349,6 +377,9 @@ function BillingApp() {
   const handleSignOut = async () => {
     if (user) clearUserCache(user.uid);
     cacheReadyRef.current = false;
+    if (Capacitor.isNativePlatform()) {
+      await FirebaseAuthentication.signOut().catch(() => undefined);
+    }
     await signOut(auth);
     setScreen('home');
     setHomeTab('tx');

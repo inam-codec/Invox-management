@@ -66,132 +66,149 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - name: Generate and sync Android project
+      - name: Generate Android project
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-          npx cap sync android
 
-      - name: Enable Google Sign-In via Chrome Custom Tabs
+      - name: Setup debug keystore and print SHA-1
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p "$HOME/.android"
+          KEYSTORE_PATH="$HOME/.android/debug.keystore"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+            KEYSTORE_SOURCE="GitHub Secret DEBUG_KEYSTORE_BASE64 (permanent across builds)"
+          elif [ ! -f "$KEYSTORE_PATH" ]; then
+            keytool -genkey -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="Auto-generated runner debug keystore (changes on each new runner)"
+          else
+            KEYSTORE_SOURCE="Existing ~/.android/debug.keystore"
+          fi
+          SHA1=$(keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -alias androiddebugkey \
+            -storepass android \
+            -keypass android | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')
+          echo "Keystore source: $KEYSTORE_SOURCE"
+          echo "Debug APK SHA-1: $SHA1"
+          {
+            echo "### Android Debug Signing SHA-1"
+            echo ""
+            echo "Add this SHA-1 to Firebase Console → Project Settings → Your Android app (\`com.xotific.billing\`):"
+            echo ""
+            echo "\`$SHA1\`"
+            echo ""
+            echo "Keystore source: $KEYSTORE_SOURCE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure native Firebase Google Sign-In
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           node -e '
           const fs = require("fs");
           const path = require("path");
 
-          const appUrl = "https://ais-pre-x6fe3jl5qfbfprum2a6aqq-497580213026.asia-southeast1.run.app";
-
-          // 1. Add androidx.browser dependency
-          const ktsPath = "android/app/build.gradle.kts";
-          const groovyPath = "android/app/build.gradle";
-          const gradlePath = fs.existsSync(ktsPath) ? ktsPath : groovyPath;
-          const isKts = gradlePath.endsWith(".kts");
-          let gradle = fs.readFileSync(gradlePath, "utf8");
-          if (!gradle.includes("androidx.browser:browser:")) {
-            const depLine = isKts
-              ? "    implementation(\"androidx.browser:browser:1.8.0\")"
-              : "    implementation \"androidx.browser:browser:1.8.0\"";
-            gradle = gradle.replace(/dependencies\s*\{/, "dependencies {\n" + depLine);
-            fs.writeFileSync(gradlePath, gradle, "utf8");
-            console.log("Added androidx.browser to " + gradlePath);
-          }
-
-          // 2. Find generated MainActivity (.java or .kt)
-          function findMainActivity(dir) {
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-              const full = path.join(dir, entry.name);
-              if (entry.isDirectory()) {
-                const hit = findMainActivity(full);
-                if (hit) return hit;
-              } else if (entry.name === "MainActivity.java" || entry.name === "MainActivity.kt") {
-                return full;
-              }
+          // 1. Enable rgcfaIncludeGoogle = true in android/variables.gradle
+          const varsPath = "android/variables.gradle";
+          if (fs.existsSync(varsPath)) {
+            let vars = fs.readFileSync(varsPath, "utf8");
+            if (/rgcfaIncludeGoogle\s*=/.test(vars)) {
+              vars = vars.replace(/rgcfaIncludeGoogle\s*=\s*(true|false)/, "rgcfaIncludeGoogle = true");
+            } else if (/ext\s*\{/.test(vars)) {
+              vars = vars.replace(/ext\s*\{/, "ext {\n    rgcfaIncludeGoogle = true");
+            } else {
+              vars += "\next {\n    rgcfaIncludeGoogle = true\n}\n";
             }
-            return null;
-          }
-
-          const actPath = findMainActivity("android/app/src/main/java");
-          if (!actPath) {
-            throw new Error("Could not locate MainActivity in android/app/src/main/java");
-          }
-          const orig = fs.readFileSync(actPath, "utf8");
-          const pkgMatch = orig.match(/^\s*package\s+([a-zA-Z0-9_.]+)/m);
-          const pkg = pkgMatch ? pkgMatch[1] : "com.xotific.billing";
-
-          if (actPath.endsWith(".kt")) {
-            const kt = [
-              `package ${pkg}`,
-              "",
-              "import android.content.Intent",
-              "import android.graphics.Color",
-              "import android.net.Uri",
-              "import android.os.Bundle",
-              "import androidx.appcompat.app.AppCompatActivity",
-              "import androidx.browser.customtabs.CustomTabColorSchemeParams",
-              "import androidx.browser.customtabs.CustomTabsIntent",
-              "",
-              "class MainActivity : AppCompatActivity() {",
-              "    override fun onCreate(savedInstanceState: Bundle?) {",
-              "        super.onCreate(savedInstanceState)",
-              `        val uri = Uri.parse("${appUrl}")`,
-              "        val colors = CustomTabColorSchemeParams.Builder()",
-              "            .setToolbarColor(Color.parseColor(\"#5b45d6\"))",
-              "            .build()",
-              "        val intent = CustomTabsIntent.Builder()",
-              "            .setDefaultColorSchemeParams(colors)",
-              "            .setShowTitle(false)",
-              "            .setUrlBarHidingEnabled(true)",
-              "            .build()",
-              "        try {",
-              "            intent.launchUrl(this, uri)",
-              "        } catch (_: Exception) {",
-              "            startActivity(Intent(Intent.ACTION_VIEW, uri))",
-              "        }",
-              "        finish()",
-              "    }",
-              "}",
-              "",
-            ].join("\n");
-            fs.writeFileSync(actPath, kt, "utf8");
+            fs.writeFileSync(varsPath, vars, "utf8");
+            console.log("Enabled rgcfaIncludeGoogle = true in " + varsPath);
           } else {
-            const java = [
-              `package ${pkg};`,
-              "",
-              "import android.content.Intent;",
-              "import android.graphics.Color;",
-              "import android.net.Uri;",
-              "import android.os.Bundle;",
-              "import androidx.appcompat.app.AppCompatActivity;",
-              "import androidx.browser.customtabs.CustomTabColorSchemeParams;",
-              "import androidx.browser.customtabs.CustomTabsIntent;",
-              "",
-              "public class MainActivity extends AppCompatActivity {",
-              "    @Override",
-              "    protected void onCreate(Bundle savedInstanceState) {",
-              "        super.onCreate(savedInstanceState);",
-              `        Uri uri = Uri.parse("${appUrl}");`,
-              "        CustomTabColorSchemeParams colors = new CustomTabColorSchemeParams.Builder()",
-              "            .setToolbarColor(Color.parseColor(\"#5b45d6\"))",
-              "            .build();",
-              "        CustomTabsIntent intent = new CustomTabsIntent.Builder()",
-              "            .setDefaultColorSchemeParams(colors)",
-              "            .setShowTitle(false)",
-              "            .setUrlBarHidingEnabled(true)",
-              "            .build();",
-              "        try {",
-              "            intent.launchUrl(this, uri);",
-              "        } catch (Exception e) {",
-              "            startActivity(new Intent(Intent.ACTION_VIEW, uri));",
-              "        }",
-              "        finish();",
-              "    }",
-              "}",
-              "",
-            ].join("\n");
-            fs.writeFileSync(actPath, java, "utf8");
+            const rootGradlePath = "android/build.gradle";
+            if (fs.existsSync(rootGradlePath)) {
+              let rootGradle = fs.readFileSync(rootGradlePath, "utf8");
+              if (!/rgcfaIncludeGoogle\s*=/.test(rootGradle)) {
+                rootGradle += "\next {\n    rgcfaIncludeGoogle = true\n}\n";
+                fs.writeFileSync(rootGradlePath, rootGradle, "utf8");
+                console.log("Enabled rgcfaIncludeGoogle = true in " + rootGradlePath);
+              }
+            } else {
+              throw new Error("Could not find android/variables.gradle or android/build.gradle");
+            }
           }
-          console.log("Updated " + actPath + " (package " + pkg + ")");
+
+          // 2. Ensure google-services.json is placed at android/app/google-services.json
+          const targetPath = "android/app/google-services.json";
+          const rootJsonPath = "google-services.json";
+          const secretJson = (process.env.GOOGLE_SERVICES_JSON || "").trim();
+
+          let source = null;
+          if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
+            source = targetPath;
+          } else if (fs.existsSync(rootJsonPath) && fs.statSync(rootJsonPath).size > 0) {
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.copyFileSync(rootJsonPath, targetPath);
+            source = rootJsonPath;
+          } else if (secretJson.length > 0) {
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.writeFileSync(targetPath, secretJson, "utf8");
+            source = "GitHub Secret GOOGLE_SERVICES_JSON";
+          }
+
+          if (!source) {
+            console.error("");
+            console.error("ERROR: Missing real google-services.json for native Android Google Sign-In.");
+            console.error("Complete these 3 quick steps, then re-run this workflow:");
+            console.error("  1. Open Firebase Console -> project atomic-voyage-t4mm2 -> Project Settings -> Add app -> Android.");
+            console.error("  2. Use package name: com.xotific.billing and paste the SHA-1 printed above (and in the Run Summary).");
+            console.error("  3. Download google-services.json and either commit it as google-services.json in the repo root");
+            console.error("     OR paste its contents into GitHub Secret GOOGLE_SERVICES_JSON.");
+            console.error("");
+            process.exit(1);
+          }
+
+          console.log("Loaded google-services.json from: " + source);
+
+          // 3. Validate JSON structure without printing sensitive contents
+          let parsed;
+          try {
+            parsed = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+          } catch (err) {
+            throw new Error("google-services.json is not valid JSON: " + err.message);
+          }
+
+          const clients = Array.isArray(parsed.client) ? parsed.client : [];
+          const matchingClient = clients.find(
+            (c) => c && c.client_info && c.client_info.android_client_info &&
+              c.client_info.android_client_info.package_name === "com.xotific.billing"
+          );
+          if (!matchingClient) {
+            throw new Error("google-services.json does not contain an Android app with package name com.xotific.billing.");
+          }
+          const oauthClients = Array.isArray(matchingClient.oauth_client) ? matchingClient.oauth_client : [];
+          const hasWebClient = oauthClients.some((o) => o && o.client_type === 3);
+          const hasAndroidClient = oauthClients.some((o) => o && o.client_type === 1);
+          console.log("Verified package com.xotific.billing | Web OAuth client: " + (hasWebClient ? "yes" : "NO") + " | Android SHA-1 OAuth client: " + (hasAndroidClient ? "yes" : "NO"));
+          if (!hasWebClient) {
+            throw new Error("google-services.json is missing a Web OAuth client (client_type: 3). Enable Google Sign-In in Firebase Console -> Authentication -> Sign-in method, then re-download google-services.json.");
+          }
+          if (!hasAndroidClient) {
+            console.log("::warning::google-services.json has no Android OAuth client (client_type: 1). Add your debug SHA-1 in Firebase Console and re-download google-services.json for Google Sign-In to succeed on device.");
+          }
           '
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
 
       - name: Build debug APK
         working-directory: ./android

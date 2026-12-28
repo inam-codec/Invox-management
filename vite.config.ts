@@ -19,7 +19,7 @@ export default defineConfig(() => {
           short_name: 'Xotific',
           description:
             'GST billing, invoicing, inventory, and accounting book synced securely with your Google account.',
-          theme_color: '#5b45d6',
+          theme_color: '#f4f5f8',
           background_color: '#f4f5f8',
           display: 'standalone',
           orientation: 'portrait-primary',
