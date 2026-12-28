@@ -30,10 +30,11 @@ jobs:
 
       - name: Verify Java environment
         run: |
-          java -version
+          JAVA_OUT=$(java -version 2>&1)
+          echo "$JAVA_OUT"
           echo "JAVA_HOME=${JAVA_HOME}"
-          JAVA_LINE=$(java -version 2>&1 | grep -m1 'version' || true)
-          JAVA_MAJOR=$(echo "$JAVA_LINE" | sed -E 's/.*version "([0-9]+).*/\1/')
+          JAVA_LINE=$(printf '%s\n' "$JAVA_OUT" | grep 'version' | awk 'NR==1')
+          JAVA_MAJOR=$(printf '%s\n' "$JAVA_LINE" | sed -E 's/.*version "([0-9]+).*/\1/')
           if [ -z "$JAVA_MAJOR" ] || ! echo "$JAVA_MAJOR" | grep -qE '^[0-9]+$' || [ "$JAVA_MAJOR" -lt 17 ]; then
             echo "ERROR: Java 17 or newer is required (detected: ${JAVA_MAJOR:-none})."
             exit 1
@@ -95,13 +96,19 @@ jobs:
           else
             KEYSTORE_SOURCE="Existing ~/.android/debug.keystore"
           fi
-          SHA1=$(keytool -list -v \
+          KEYTOOL_OUT=$(keytool -list -v \
             -keystore "$KEYSTORE_PATH" \
             -alias androiddebugkey \
             -storepass android \
-            -keypass android | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')
+            -keypass android)
+          SHA1=$(printf '%s\n' "$KEYTOOL_OUT" | awk '/SHA1:/{print $2; exit}')
+          if [ -z "$SHA1" ]; then
+            echo "ERROR: Could not read SHA-1 fingerprint from $KEYSTORE_PATH"
+            exit 1
+          fi
           echo "Keystore source: $KEYSTORE_SOURCE"
           echo "Debug APK SHA-1: $SHA1"
+          echo "DEBUG_SHA1=$SHA1" >> "$GITHUB_ENV"
           {
             echo "### Android Debug Signing SHA-1"
             echo ""
@@ -150,7 +157,7 @@ jobs:
           // 2. Ensure google-services.json is placed at android/app/google-services.json
           const targetPath = "android/app/google-services.json";
           const rootJsonPath = "google-services.json";
-          const secretJson = (process.env.GOOGLE_SERVICES_JSON || "").trim();
+          const secretJson = (process.env.GOOGLE_SERVICES_JSON || "").replace(/^\uFEFF/, "").trim();
 
           let source = null;
           if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
@@ -166,11 +173,26 @@ jobs:
           }
 
           if (!source) {
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            const sha1 = process.env.DEBUG_SHA1 || "(see step above)";
+            if (summaryPath) {
+              fs.appendFileSync(summaryPath, [
+                "",
+                "### Action Needed: Missing `google-services.json`",
+                "",
+                "Native Android Google Sign-In requires the real `google-services.json` from Firebase Console:",
+                "1. Open **Firebase Console → project `atomic-voyage-t4mm2` → Project Settings → Add app → Android**.",
+                "2. Package name: `com.xotific.billing` and SHA-1: `" + sha1 + "`.",
+                "3. Download `google-services.json` and commit it to the repo root (or save its contents as GitHub Secret `GOOGLE_SERVICES_JSON`).",
+                "4. Re-run this workflow.",
+                "",
+              ].join("\n"));
+            }
             console.error("");
             console.error("ERROR: Missing real google-services.json for native Android Google Sign-In.");
             console.error("Complete these 3 quick steps, then re-run this workflow:");
             console.error("  1. Open Firebase Console -> project atomic-voyage-t4mm2 -> Project Settings -> Add app -> Android.");
-            console.error("  2. Use package name: com.xotific.billing and paste the SHA-1 printed above (and in the Run Summary).");
+            console.error("  2. Use package name: com.xotific.billing and paste SHA-1: " + sha1);
             console.error("  3. Download google-services.json and either commit it as google-services.json in the repo root");
             console.error("     OR paste its contents into GitHub Secret GOOGLE_SERVICES_JSON.");
             console.error("");
@@ -182,7 +204,8 @@ jobs:
           // 3. Validate JSON structure without printing sensitive contents
           let parsed;
           try {
-            parsed = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+            const raw = fs.readFileSync(targetPath, "utf8").replace(/^\uFEFF/, "");
+            parsed = JSON.parse(raw);
           } catch (err) {
             throw new Error("google-services.json is not valid JSON: " + err.message);
           }
