@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -293,12 +294,26 @@ function BillingApp() {
 
   const handleSignIn = async () => {
     setAuthError('');
+    if (Capacitor.isNativePlatform()) {
+      setAuthError(
+        'Google blocks browser pop-up sign-in inside this Android WebView APK. Open the web app in Chrome and tap Install (or build a TWA APK with PWABuilder) to sign in with Google.',
+      );
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user') return;
-      setAuthError('Google sign-in could not be completed. Please try again.');
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          'This domain is not authorized for Google Sign-In yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.',
+        );
+        return;
+      }
+      setAuthError(
+        `Google sign-in could not be completed${code ? ` (${code})` : ''}. Please try again.`,
+      );
     }
   };
 
