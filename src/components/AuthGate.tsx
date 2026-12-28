@@ -1,5 +1,6 @@
 import { Cloud, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthGateProps {
   onSignIn: () => Promise<void>;
@@ -94,6 +95,10 @@ export function AuthGate({ onSignIn, errorMsg }: AuthGateProps) {
           </svg>
           {signingIn ? 'Signing in…' : 'Continue with Google'}
         </button>
+
+        <div className="mt-3">
+          <PWAInstallButton fullWidth />
+        </div>
       </div>
     </div>
   );
