@@ -32,15 +32,28 @@ jobs:
         run: |
           java -version
           echo "JAVA_HOME=${JAVA_HOME}"
-          JAVA_MAJOR=$(java -version 2>&1 | head -n1 | sed -E 's/.*version "([0-9]+).*/\1/')
-          if [ -z "$JAVA_MAJOR" ] || [ "$JAVA_MAJOR" -lt 17 ]; then
+          JAVA_LINE=$(java -version 2>&1 | grep -m1 'version' || true)
+          JAVA_MAJOR=$(echo "$JAVA_LINE" | sed -E 's/.*version "([0-9]+).*/\1/')
+          if [ -z "$JAVA_MAJOR" ] || ! echo "$JAVA_MAJOR" | grep -qE '^[0-9]+$' || [ "$JAVA_MAJOR" -lt 17 ]; then
             echo "ERROR: Java 17 or newer is required (detected: ${JAVA_MAJOR:-none})."
             exit 1
           fi
           echo "Detected Java major version: ${JAVA_MAJOR}"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: Android SDK directory not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "Using Android SDK at: $SDK_DIR"
+          ls "$SDK_DIR"
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Install web dependencies
         run: |
